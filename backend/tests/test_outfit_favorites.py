@@ -1,4 +1,3 @@
-
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -29,11 +28,7 @@ def create_user(client, email: str) -> dict[str, str]:
 def get_profile_id(db_session, email: str):
     """Localiza o perfil pelo e-mail do usuário criado no teste."""
 
-    statement = (
-        select(Profile)
-        .join(User, User.id == Profile.user_id)
-        .where(User.email == email)
-    )
+    statement = select(Profile).join(User, User.id == Profile.user_id).where(User.email == email)
 
     profile = db_session.scalar(statement)
 
@@ -332,10 +327,7 @@ def test_favorite_preserves_expired_outfit(client, db_session):
 
     assert history_response.status_code == 200
 
-    history_ids = {
-        item["id"]
-        for item in history_response.json()["items"]
-    }
+    history_ids = {item["id"] for item in history_response.json()["items"]}
 
     assert str(outfit_id) in history_ids
 
@@ -355,10 +347,7 @@ def test_favorite_preserves_expired_outfit(client, db_session):
 
     assert favorites_response.status_code == 200
 
-    favorite_ids = {
-        item["id"]
-        for item in favorites_response.json()["items"]
-    }
+    favorite_ids = {item["id"] for item in favorites_response.json()["items"]}
 
     assert str(outfit_id) in favorite_ids
 
@@ -393,10 +382,7 @@ def test_expired_non_favorite_outfit_remains_in_permanent_history(
 
     assert response.status_code == 200
 
-    history_ids = {
-        item["id"]
-        for item in response.json()["items"]
-    }
+    history_ids = {item["id"] for item in response.json()["items"]}
 
     # A expiração não remove o look do histórico.
     assert str(outfit_id) in history_ids
