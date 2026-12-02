@@ -1,5 +1,10 @@
 from app.models.color_analysis import ColorAnalysisResult
 from app.models.garment import Garment, GarmentImage
+from app.models.makeup_tutorial import (
+    MakeupTutorialCache,
+    MakeupTutorialFeedback,
+    SavedMakeupTutorial,
+)
 from app.models.outfit import Outfit, OutfitItem
 from app.models.profile import Profile
 from app.models.recommendation_feedback import RecommendationFeedback
@@ -18,4 +23,7 @@ __all__ = [
     "WeatherCache",
     "RecommendationFeedback",
     "ColorAnalysisResult",
+    "MakeupTutorialCache",
+    "MakeupTutorialFeedback",
+    "SavedMakeupTutorial",
 ]

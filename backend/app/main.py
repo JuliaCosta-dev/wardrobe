@@ -7,6 +7,7 @@ from app.api.v1.auth import router as auth_router
 from app.api.v1.color_analysis import router as color_analysis_router
 from app.api.v1.garment_images import router as garment_images_router
 from app.api.v1.garments import router as garments_router
+from app.api.v1.makeup import router as makeup_router
 from app.api.v1.outfit_usages import router as outfit_usages_router
 from app.api.v1.outfits import router as outfits_router
 from app.api.v1.profile import router as profile_router
@@ -29,6 +30,7 @@ app.include_router(recommendations_router, prefix="/api/v1")
 app.include_router(recommendation_feedback_router, prefix="/api/v1")
 app.include_router(outfit_usages_router, prefix="/api/v1")
 app.include_router(color_analysis_router, prefix="/api/v1")
+app.include_router(makeup_router, prefix="/api/v1")
 
 
 @app.get("/")
