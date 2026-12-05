@@ -1,5 +1,10 @@
 from app.models.color_analysis import ColorAnalysisResult
 from app.models.garment import Garment, GarmentImage
+from app.models.hairstyle_tutorial import (
+    HairstyleTutorialCache,
+    HairstyleTutorialFeedback,
+    SavedHairstyleTutorial,
+)
 from app.models.makeup_tutorial import (
     MakeupTutorialCache,
     MakeupTutorialFeedback,
@@ -26,4 +31,7 @@ __all__ = [
     "MakeupTutorialCache",
     "MakeupTutorialFeedback",
     "SavedMakeupTutorial",
+    "HairstyleTutorialCache",
+    "HairstyleTutorialFeedback",
+    "SavedHairstyleTutorial",
 ]
