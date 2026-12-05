@@ -11,7 +11,11 @@ venv/
 
 # Variáveis de ambiente
 .env
-.env.*
+.env.local
+.env.production
+.env.development
+.env.test
+.env.homologation
 
 # Exemplo de configuração pode ser versionado
 !.env.example
