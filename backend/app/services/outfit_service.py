@@ -8,7 +8,8 @@ from app.repositories import outfit_repository as repository
 from app.schemas.outfits import OutfitGenerateRequest
 from app.services import outfit_generator
 
-# Tempo durante o qual uma combinação participa do histórico.
+# A validade controla somente a regra de não repetição.
+# Ela não representa o tempo de armazenamento do histórico.
 OUTFIT_RETENTION_DAYS = 30
 
 
@@ -16,39 +17,24 @@ class OutfitGenerationError(Exception):
     """Erro de negócio durante a geração de um look."""
 
 
+class OutfitNotFoundError(Exception):
+    """Look não encontrado para o perfil autenticado."""
+
+
 def generate_outfit(
     db: Session,
     profile_id: UUID,
     request: OutfitGenerateRequest,
 ) -> Outfit:
-    """
-    Gera e registra um look para o perfil autenticado.
-
-    Toda a operação é executada em uma transação:
-    - bloqueio do perfil;
-    - remoção de looks vencidos;
-    - consulta das peças;
-    - geração de combinação;
-    - gravação do look e seus itens.
-    """
+    """Gera e registra um look sem apagar o histórico anterior."""
 
     now = datetime.now(UTC)
 
     try:
-        # Serializa as gerações do mesmo perfil.
-        # Isso reduz o risco de duas requisições simultâneas
-        # registrarem a mesma combinação.
         profile = repository.lock_profile(db, profile_id)
 
         if profile is None:
             raise OutfitGenerationError("Perfil não encontrado.")
-
-        # Remove registros vencidos antes de consultar o histórico.
-        repository.delete_expired(
-            db=db,
-            profile_id=profile_id,
-            now=now,
-        )
 
         garments = repository.list_available_garments(
             db=db,
@@ -70,9 +56,6 @@ def generate_outfit(
                 formality=request.formality,
             )
         except outfit_generator.OutfitCombinationError as error:
-            # Confirma a limpeza dos registros vencidos mesmo quando
-            # não foi possível gerar um novo look.
-            db.commit()
             raise OutfitGenerationError(str(error)) from None
 
         outfit = Outfit(
@@ -83,6 +66,7 @@ def generate_outfit(
             signature=signature,
             generated_at=now,
             expires_at=now + timedelta(days=OUTFIT_RETENTION_DAYS),
+            is_favorite=False,
         )
 
         repository.save_outfit(
@@ -93,8 +77,6 @@ def generate_outfit(
 
         db.commit()
 
-        # Reconsulta o registro para carregar os relacionamentos
-        # que serão utilizados na resposta da API.
         saved_outfit = repository.get_by_id(
             db=db,
             outfit_id=outfit.id,
@@ -107,6 +89,7 @@ def generate_outfit(
         return saved_outfit
 
     except OutfitGenerationError:
+        db.rollback()
         raise
 
     except Exception:
@@ -119,28 +102,13 @@ def get_outfit(
     profile_id: UUID,
     outfit_id: UUID,
 ) -> Outfit | None:
-    """Busca um look válido pertencente ao perfil."""
+    """Consulta um look independentemente de sua data de expiração."""
 
-    now = datetime.now(UTC)
-
-    try:
-        repository.delete_expired(db, profile_id, now)
-        db.commit()
-
-        outfit = repository.get_by_id(
-            db=db,
-            outfit_id=outfit_id,
-            profile_id=profile_id,
-        )
-
-        if outfit is not None and outfit.expires_at <= now:
-            return None
-
-        return outfit
-
-    except Exception:
-        db.rollback()
-        raise
+    return repository.get_by_id(
+        db=db,
+        outfit_id=outfit_id,
+        profile_id=profile_id,
+    )
 
 
 def list_outfits(
@@ -148,23 +116,88 @@ def list_outfits(
     profile_id: UUID,
     skip: int,
     limit: int,
-):
-    """Lista o histórico ainda válido do perfil."""
+    *,
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+    occasion: str | None = None,
+    season: str | None = None,
+    formality: int | None = None,
+    is_favorite: bool | None = None,
+    order: str = "desc",
+) -> tuple[list[Outfit], int]:
+    """Lista o histórico permanente com filtros."""
 
-    now = datetime.now(UTC)
+    if start_date and end_date and start_date > end_date:
+        raise ValueError("A data inicial não pode ser posterior à data final.")
+
+    return repository.list_by_profile(
+        db=db,
+        profile_id=profile_id,
+        skip=skip,
+        limit=limit,
+        start_date=start_date,
+        end_date=end_date,
+        occasion=occasion,
+        season=season,
+        formality=formality,
+        is_favorite=is_favorite,
+        order=order,
+    )
+
+
+def set_outfit_favorite(
+    db: Session,
+    profile_id: UUID,
+    outfit_id: UUID,
+    *,
+    is_favorite: bool,
+) -> Outfit:
+    """Favorita ou desfavorita um look do perfil autenticado."""
 
     try:
-        repository.delete_expired(db, profile_id, now)
-        db.commit()
-
-        return repository.list_by_profile(
+        outfit = repository.get_by_id(
             db=db,
+            outfit_id=outfit_id,
             profile_id=profile_id,
-            now=now,
-            skip=skip,
-            limit=limit,
+            for_update=True,
         )
+
+        if outfit is None:
+            raise OutfitNotFoundError("Look não encontrado.")
+
+        outfit.is_favorite = is_favorite
+
+        db.commit()
+        db.refresh(outfit)
+
+        return (
+            repository.get_by_id(
+                db=db,
+                outfit_id=outfit.id,
+                profile_id=profile_id,
+            )
+            or outfit
+        )
+
+    except OutfitNotFoundError:
+        raise
 
     except Exception:
         db.rollback()
         raise
+
+
+def list_favorite_outfits(
+    db: Session,
+    profile_id: UUID,
+    skip: int,
+    limit: int,
+) -> tuple[list[Outfit], int]:
+    """Lista os favoritos do perfil, independentemente da expiração."""
+
+    return repository.list_favorites(
+        db=db,
+        profile_id=profile_id,
+        skip=skip,
+        limit=limit,
+    )
