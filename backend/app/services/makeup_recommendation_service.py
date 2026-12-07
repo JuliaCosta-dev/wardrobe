@@ -633,11 +633,7 @@ def _attach_saved_tutorials(
                 for tutorial in level.tutorials
                 if tutorial.platform == platform
             ]
-            + [
-                sha256(item.url.encode("utf-8")).hexdigest()
-                for item in saved
-                if item.platform == platform
-            ],
+            + [tutorial.video_key for tutorial in saved_tutorials if tutorial.platform == platform],
         )
 
     for level in levels:

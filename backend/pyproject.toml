@@ -33,6 +33,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    "pytest-cov>=6.0",
     "httpx>=0.27",
     "ruff>=0.9"
 ]
@@ -47,10 +48,30 @@ exclude = [
 ]
 
 
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
+addopts = [
+    "--strict-markers",
+    "--cov=app",
+    "--cov-report=term-missing:skip-covered",
+    "--cov-report=xml:coverage-phase12.xml",
+    "--cov-report=html:htmlcov",
+    "--cov-fail-under=70",
+]
+
+[tool.coverage.run]
+data_file = ".coverage-phase12"
+branch = true
+source = ["app"]
+
+[tool.coverage.report]
+precision = 1
+show_missing = true
+skip_covered = true
+fail_under = 70
 
 
 [tool.ruff]

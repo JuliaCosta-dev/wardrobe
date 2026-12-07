@@ -1,13 +1,7 @@
-# importa o cliente de testes do FASTAPI e a aplicação que queremos testas
-from fastapi.testclient import TestClient
-
-from app.main import app
-
-# cria o cliente que consegue enviar requisições para nossa aplicação
-client = TestClient(app)
+from app import main
 
 
-def test_root_endpoint():
+def test_root_endpoint(client):
     # simula uma requisição para a rota
     response = client.get("/")
     # verificamos se a api respondeu com sucesso.
@@ -19,7 +13,9 @@ def test_root_endpoint():
     }
 
 
-def test_health_endpoint():
+def test_health_endpoint(client, monkeypatch, test_database_engine):
+    monkeypatch.setattr(main, "engine", test_database_engine)
+
     response = client.get("/health")
 
     assert response.status_code == 200
