@@ -1,21 +1,11 @@
 from io import BytesIO
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from PIL import Image
 
-from app.services import image_storage
-
-
-@pytest.fixture(autouse=True)
-def isolated_image_storage(tmp_path, monkeypatch):
-    """Mantém os arquivos de teste separados do armazenamento real."""
-
-    monkeypatch.setattr(
-        image_storage,
-        "GARMENT_STORAGE",
-        tmp_path / "garments",
-    )
+from app.models.garment import GarmentImage
+from app.services import garment_image_service, image_storage
 
 
 def create_image_bytes(
@@ -401,3 +391,68 @@ def test_delete_image_removes_stored_file(client):
 
     assert response.status_code == 204
     assert not files[0].exists()
+
+
+def test_image_endpoints_map_missing_garment_and_image(client):
+    headers = create_user(client)
+    garment_id = create_garment(client, headers)
+    missing_id = str(uuid4())
+
+    assert client.get(f"/api/v1/garments/{missing_id}/images", headers=headers).status_code == 404
+    assert upload_image(client, headers, missing_id).status_code == 404
+    assert (
+        client.patch(
+            f"/api/v1/garments/{garment_id}/images/{missing_id}/primary",
+            headers=headers,
+        ).status_code
+        == 404
+    )
+    assert (
+        client.delete(
+            f"/api/v1/garments/{garment_id}/images/{missing_id}",
+            headers=headers,
+        ).status_code
+        == 404
+    )
+
+
+def test_missing_image_file_is_reported_as_not_found(client, db_session):
+    headers = create_user(client)
+    garment_id = create_garment(client, headers)
+    uploaded = upload_image(client, headers, garment_id)
+    image = db_session.get(GarmentImage, UUID(uploaded.json()["id"]))
+    assert image is not None
+    image_storage.delete_image(image.storage_key)
+
+    response = client.get(
+        f"/api/v1/garments/{garment_id}/images/{image.id}",
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+
+
+def test_upload_failure_rolls_back_and_cleans_saved_file(
+    client,
+    db_session,
+    monkeypatch,
+):
+    headers = create_user(client)
+    garment_id = create_garment(client, headers)
+    profile = client.get("/api/v1/profile/me", headers=headers).json()
+
+    def fail_save(*args, **kwargs):
+        raise RuntimeError("synthetic database failure")
+
+    monkeypatch.setattr(garment_image_service.repository, "save", fail_save)
+
+    with pytest.raises(RuntimeError, match="synthetic database failure"):
+        garment_image_service.upload_image(
+            db_session,
+            garment_id=UUID(garment_id),
+            profile_id=UUID(profile["id"]),
+            original_bytes=create_image_bytes(),
+            is_primary=False,
+        )
+
+    assert list(image_storage.GARMENT_STORAGE.glob("*.webp")) == []

@@ -1,3 +1,13 @@
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+
+from app.schemas.profile import ProfilePreferences, ProfileUpdate
+from app.services import profile_service
+
+
 def create_authenticated_user(
     client,
     email: str = "profile@example.com",
@@ -234,3 +244,88 @@ def test_users_cannot_access_each_others_profiles(client):
 
     assert response.status_code == 200
     assert response.json()["display_name"] == "Second User"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"display_name": None},
+        {"display_name": "   "},
+        {"timezone": None},
+        {"timezone": "   "},
+    ],
+)
+def test_profile_update_rejects_empty_optional_values(payload):
+    with pytest.raises(ValidationError):
+        ProfileUpdate.model_validate(payload)
+
+
+def test_profile_update_normalizes_timezone_and_city():
+    profile = ProfileUpdate.model_validate(
+        {
+            "display_name": "Valid name",
+            "timezone": "UTC",
+            "city": "  Porto Alegre  ",
+        }
+    )
+    cleared_city = ProfileUpdate.model_validate({"city": None})
+    blank_city = ProfileUpdate.model_validate({"city": "  "})
+
+    assert profile.timezone == "UTC"
+    assert profile.city == "Porto Alegre"
+    assert cleared_city.city is None
+    assert blank_city.city is None
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (["blue", "blue", " Blue "], ["blue"]),
+        (["blue", "green"], ["blue", "green"]),
+    ],
+)
+def test_profile_preferences_normalize_and_deduplicate_text_lists(values, expected):
+    preferences = ProfilePreferences(preferred_colors=values)
+
+    assert preferences.preferred_colors == expected
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [""],
+        ["x" * 41],
+    ],
+)
+def test_profile_preferences_reject_blank_or_overlong_text(values):
+    with pytest.raises(ValidationError):
+        ProfilePreferences(preferred_colors=values)
+
+
+def test_profile_service_returns_none_when_profile_is_missing(monkeypatch):
+    monkeypatch.setattr(profile_service, "get_profile", lambda db, user_id: None)
+
+    assert profile_service.update_profile(object(), uuid4(), {}) is None
+    assert profile_service.get_preferences(object(), uuid4()) is None
+    assert profile_service.update_preferences(object(), uuid4(), {}) is None
+
+
+def test_profile_service_preserves_existing_values_for_empty_updates(monkeypatch):
+    profile = SimpleNamespace(
+        city="Porto Alegre",
+        preferences={"preferred_colors": ["blue"]},
+    )
+    monkeypatch.setattr(
+        profile_service,
+        "get_profile",
+        lambda db, user_id: profile,
+    )
+    monkeypatch.setattr(
+        profile_service.profile_repository,
+        "save",
+        lambda *args, **kwargs: pytest.fail("Empty updates must not persist."),
+    )
+
+    assert profile_service.update_profile(object(), uuid4(), {}) is profile
+    preferences = profile_service.update_preferences(object(), uuid4(), {})
+    assert preferences.preferred_colors == ["blue"]

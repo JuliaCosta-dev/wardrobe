@@ -89,6 +89,11 @@ jobs:
         
       - name: Check migration consistency
         run: python -m alembic check
-        
+
+      - name: Apply and check test database migrations
+        run: |
+          WARDROBE_DB_TARGET=test python -m alembic upgrade head
+          WARDROBE_DB_TARGET=test python -m alembic check
+
       - name: Run tests
         run: python -m pytest -v

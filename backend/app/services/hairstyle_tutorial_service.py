@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from datetime import UTC, datetime, timedelta
@@ -170,7 +171,10 @@ def _fetch_video_details(
     except httpx.HTTPError:
         return {}
 
-    data = response.json()
+    try:
+        data = response.json()
+    except json.JSONDecodeError:
+        return {}
 
     return {item["id"]: item for item in data.get("items", []) if item.get("id")}
 
@@ -215,7 +219,12 @@ def _search_youtube(
         except httpx.HTTPError as error:
             raise HairstyleTutorialSearchError("Não foi possível consultar o YouTube.") from error
 
-        data = response.json()
+        try:
+            data = response.json()
+        except json.JSONDecodeError as error:
+            raise HairstyleTutorialSearchError(
+                "O YouTube retornou uma resposta inválida."
+            ) from error
 
         video_ids = [
             item["id"]["videoId"]

@@ -77,6 +77,8 @@ def save(
         if cache is None:
             raise RuntimeError("Não foi possível recuperar o cache meteorológico.")
 
+        db.refresh(cache)
+
         return cache
 
     except Exception:

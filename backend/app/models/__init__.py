@@ -11,6 +11,7 @@ from app.models.makeup_tutorial import (
     SavedMakeupTutorial,
 )
 from app.models.outfit import Outfit, OutfitItem
+from app.models.outfit_usage import OutfitUsage
 from app.models.profile import Profile
 from app.models.recommendation_feedback import RecommendationFeedback
 from app.models.refresh_session import RefreshSession
@@ -25,6 +26,7 @@ __all__ = [
     "GarmentImage",
     "Outfit",
     "OutfitItem",
+    "OutfitUsage",
     "WeatherCache",
     "RecommendationFeedback",
     "ColorAnalysisResult",

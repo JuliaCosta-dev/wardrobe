@@ -76,7 +76,7 @@ def _validate_platform_url(
 
     if parsed.scheme != "https":
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Somente links HTTPS são aceitos.",
         )
 
@@ -84,7 +84,7 @@ def _validate_platform_url(
 
     if hostname not in ALLOWED_HOSTS[platform]:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="O domínio não corresponde à plataforma informada.",
         )
 
@@ -169,7 +169,7 @@ def search_makeup_tutorials(
 
     except makeup_tutorial_service.MakeupTutorialSearchError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from None
 
