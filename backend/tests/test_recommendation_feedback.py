@@ -1,9 +1,14 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import select
 
 from app.models.outfit import Outfit
 from app.models.profile import Profile
+from app.models.recommendation_feedback import RecommendationFeedback
+from app.models.user import User
+from app.schemas.recommendation_feedback import RecommendationFeedbackCreate
+from app.services import recommendation_feedback_service
 
 
 def create_user(client, email: str) -> dict[str, str]:
@@ -324,3 +329,66 @@ def test_feedback_rejects_outfit_without_recommendation(
     )
 
     assert response.status_code == 404
+
+
+def test_feedback_does_not_expose_inconsistent_cross_profile_record(
+    client,
+    db_session,
+):
+    owner_headers = create_user(client, "feedback-integrity-owner@example.com")
+    owner_profile = get_profile(db_session)
+    outfit = create_recommended_outfit(db_session, owner_profile)
+
+    create_user(client, "feedback-integrity-other@example.com")
+    other_profile = db_session.scalar(
+        select(Profile)
+        .join(User, User.id == Profile.user_id)
+        .where(User.email == "feedback-integrity-other@example.com")
+    )
+    assert other_profile is not None
+
+    db_session.add(
+        RecommendationFeedback(
+            profile_id=other_profile.id,
+            outfit_id=outfit.id,
+            rating="positive",
+            reason=None,
+            comment=None,
+        )
+    )
+    db_session.commit()
+
+    read_response = client.get(
+        f"/api/v1/recommendations/outfit/{outfit.id}/feedback",
+        headers=owner_headers,
+    )
+    delete_response = client.delete(
+        f"/api/v1/recommendations/outfit/{outfit.id}/feedback",
+        headers=owner_headers,
+    )
+
+    assert read_response.status_code == 404
+    assert delete_response.status_code == 404
+
+
+def test_feedback_service_propagates_database_failure_after_rollback(
+    client,
+    db_session,
+    monkeypatch,
+):
+    create_user(client, "feedback-db-error@example.com")
+    profile = get_profile(db_session)
+    outfit = create_recommended_outfit(db_session, profile)
+
+    def fail_save(*args, **kwargs):
+        raise RuntimeError("synthetic database failure")
+
+    monkeypatch.setattr(recommendation_feedback_service.repository, "save", fail_save)
+
+    with pytest.raises(RuntimeError, match="synthetic database failure"):
+        recommendation_feedback_service.create_or_update_feedback(
+            db_session,
+            profile=profile,
+            outfit_id=outfit.id,
+            data=RecommendationFeedbackCreate(rating="positive"),
+        )

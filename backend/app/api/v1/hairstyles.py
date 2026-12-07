@@ -80,7 +80,7 @@ def _validate_platform_url(
         or parsed.password is not None
     ):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="A URL não corresponde à plataforma informada.",
         )
 
@@ -173,7 +173,7 @@ def search_tutorials(
 
     except hairstyle_tutorial_service.HairstyleTutorialSearchError as error:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(error),
         ) from None
 

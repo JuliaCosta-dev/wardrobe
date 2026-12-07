@@ -65,6 +65,11 @@ jobs:
           cache: pip
           cache-dependency-path: backend/pyproject.toml
 
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libgles2
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -86,9 +91,14 @@ jobs:
 
       - name: Apply database migrations
         run: python -m alembic upgrade head
-        
+
       - name: Check migration consistency
         run: python -m alembic check
-        
+
+      - name: Apply and check test database migrations
+        run: |
+          WARDROBE_DB_TARGET=test python -m alembic upgrade head
+          WARDROBE_DB_TARGET=test python -m alembic check
+
       - name: Run tests
         run: python -m pytest -v

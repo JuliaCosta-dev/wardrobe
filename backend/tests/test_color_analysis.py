@@ -1,17 +1,22 @@
 from datetime import datetime, timezone
 from io import BytesIO
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
 from PIL import Image
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.deps import get_current_profile
 from app.main import app
 from app.models.color_analysis import ColorAnalysisResult
 from app.models.profile import Profile
+from app.models.user import User
+from app.repositories import color_analysis_repository
 from app.services import color_analysis_service
 from app.services.color_analysis_service import (
+    ColorAnalysisPersistenceError,
+    InsufficientImageQualityError,
     InvalidImageError,
     _build_palette,
     _prepare_image,
@@ -118,6 +123,61 @@ def test_prepare_image_rejects_invalid_content():
         _prepare_image(b"not-an-image")
 
 
+def test_prepare_image_rejects_oversized_input():
+    image_bytes = b"x" * (color_analysis_service.MAX_IMAGE_BYTES + 1)
+
+    with pytest.raises(InvalidImageError, match="8 MB"):
+        _prepare_image(image_bytes)
+
+
+@pytest.mark.parametrize(
+    ("size", "image_format", "message"),
+    [
+        ((300, 300), "BMP", "Formato inválido"),
+        ((255, 400), "JPEG", "pelo menos 256"),
+        ((4000, 4000), "PNG", "resolução.*muito alta"),
+    ],
+)
+def test_prepare_image_rejects_unsupported_or_excessive_dimensions(
+    size,
+    image_format,
+    message,
+):
+    image = Image.new("RGB", size, (120, 100, 80))
+    buffer = BytesIO()
+    image.save(buffer, format=image_format)
+
+    with pytest.raises(InvalidImageError, match=message):
+        _prepare_image(buffer.getvalue())
+
+
+def test_prepare_image_resizes_large_valid_photo():
+    image = Image.new("RGB", (1800, 1800), (120, 100, 80))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG")
+
+    prepared = _prepare_image(buffer.getvalue())
+
+    assert prepared.size == (1600, 1600)
+
+
+def test_region_pixels_rejects_invalid_or_too_small_regions():
+    image = Image.new("RGB", (400, 400), (120, 100, 80))
+
+    with pytest.raises(InsufficientImageQualityError, match="Região facial inválida"):
+        color_analysis_service._region_pixels(image, [], [])
+
+    with pytest.raises(InsufficientImageQualityError, match="pontos faciais insuficientes"):
+        color_analysis_service._region_pixels(image, [(0.5, 0.5)], [1])
+
+    with pytest.raises(InsufficientImageQualityError, match="amostras suficientes"):
+        color_analysis_service._region_pixels(
+            image,
+            [(0.5, 0.5)] * 4,
+            [0, 1, 2, 3],
+        )
+
+
 def test_rgb_to_lab_returns_three_channels():
     samples = np.array(
         [
@@ -132,6 +192,48 @@ def test_rgb_to_lab_returns_three_channels():
 
     assert result.shape == (3, 3)
     assert np.isfinite(result).all()
+
+
+@pytest.mark.parametrize(
+    ("skin_lab", "expected"),
+    [
+        ([50, 0, 5], "warm"),
+        ([50, 0, -5], "cool"),
+        ([50, 0, 4.9], "neutral"),
+    ],
+)
+def test_undertone_estimate_respects_lab_boundaries(skin_lab, expected):
+    assert color_analysis_service._estimate_undertone(np.array(skin_lab)) == expected
+
+
+@pytest.mark.parametrize(
+    ("sample_count", "difference", "expected"),
+    [
+        (29, 0, "undetermined"),
+        (30, 24.9, "low"),
+        (30, 25, "medium"),
+        (30, 44.9, "medium"),
+        (30, 45, "high"),
+    ],
+)
+def test_contrast_estimate_respects_sample_and_lightness_boundaries(
+    monkeypatch,
+    sample_count,
+    difference,
+    expected,
+):
+    monkeypatch.setattr(
+        color_analysis_service,
+        "_median_lab",
+        lambda samples: np.array([50 - difference, 0, 0]),
+    )
+
+    result = color_analysis_service._estimate_contrast(
+        np.array([50, 0, 0]),
+        np.zeros((sample_count, 3), dtype=np.uint8),
+    )
+
+    assert result == expected
 
 
 @pytest.mark.parametrize(
@@ -205,6 +307,22 @@ def test_analyze_image_rejects_photo_without_face(monkeypatch):
 
     with pytest.raises(FaceNotFoundError):
         analyze_image(make_jpeg())
+
+
+def test_analyze_image_continues_when_brow_regions_are_unavailable(monkeypatch):
+    landmarks = make_landmarks()
+    for index in (70, 63, 105, 66, 107, 300, 293, 334, 296, 336):
+        landmarks[index] = (0.5, 0.5)
+
+    monkeypatch.setattr(
+        "app.services.color_analysis_service.face_landmark_service.detect",
+        lambda image: landmarks,
+    )
+
+    result = analyze_image(make_jpeg())
+
+    assert result.undertone_estimate in {"warm", "cool", "neutral"}
+    assert result.contrast_estimate == "undetermined"
 
 
 def test_create_analysis_requires_consent(client):
@@ -318,3 +436,244 @@ def test_analysis_history_is_not_accessible_without_authentication(client):
     response = client.get("/api/v1/color-analysis")
 
     assert response.status_code == 401
+
+
+def register_color_user(client, email: str) -> tuple[dict[str, str], str]:
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "password": "StrongPassword123!",
+            "display_name": "Color Analysis User",
+        },
+    )
+    assert response.status_code == 201
+    headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+    profile = client.get("/api/v1/profile/me", headers=headers)
+    assert profile.status_code == 200
+    return headers, UUID(profile.json()["id"])
+
+
+def test_color_analysis_history_endpoints_enforce_profile_isolation(
+    client,
+    db_session,
+):
+    owner_headers, owner_profile_id = register_color_user(
+        client,
+        f"color-owner-{uuid4()}@example.com",
+    )
+    other_headers, other_profile_id = register_color_user(
+        client,
+        f"color-other-{uuid4()}@example.com",
+    )
+    created_at = datetime.now(timezone.utc)
+
+    owner_result = ColorAnalysisResult(
+        profile_id=owner_profile_id,
+        palette=_build_palette("neutral"),
+        undertone_estimate="neutral",
+        contrast_estimate="medium",
+        confidence=0.45,
+        model_version="test-model-v1",
+        consented_at=created_at,
+    )
+    other_result = ColorAnalysisResult(
+        profile_id=other_profile_id,
+        palette=_build_palette("warm"),
+        undertone_estimate="warm",
+        contrast_estimate="low",
+        confidence=0.5,
+        model_version="test-model-v1",
+        consented_at=created_at,
+    )
+    color_analysis_repository.create(db_session, owner_result)
+    color_analysis_repository.create(db_session, other_result)
+    db_session.commit()
+    db_session.refresh(owner_result)
+    db_session.refresh(other_result)
+
+    latest = client.get("/api/v1/color-analysis/latest", headers=owner_headers)
+    assert latest.status_code == 200
+    assert latest.json()["id"] == str(owner_result.id)
+
+    history = client.get(
+        "/api/v1/color-analysis",
+        headers=owner_headers,
+        params={"skip": 0, "limit": 1},
+    )
+    assert history.status_code == 200
+    assert history.json()["total"] == 1
+    assert history.json()["items"][0]["id"] == str(owner_result.id)
+
+    foreign_delete = client.delete(
+        f"/api/v1/color-analysis/{other_result.id}",
+        headers=owner_headers,
+    )
+    assert foreign_delete.status_code == 404
+
+    deleted = client.delete(
+        f"/api/v1/color-analysis/{owner_result.id}",
+        headers=owner_headers,
+    )
+    assert deleted.status_code == 204
+
+    latest_after_delete = client.get(
+        "/api/v1/color-analysis/latest",
+        headers=owner_headers,
+    )
+    assert latest_after_delete.status_code == 404
+
+
+def test_color_analysis_route_maps_processing_failures(client, monkeypatch):
+    headers, _ = register_color_user(
+        client,
+        f"color-error-{uuid4()}@example.com",
+    )
+
+    response = client.post(
+        "/api/v1/color-analysis",
+        headers=headers,
+        files={"image": ("portrait.jpg", b"invalid-image", "image/jpeg")},
+        data={"consent": "true"},
+    )
+    assert response.status_code == 422
+
+    def unavailable(*args, **kwargs):
+        raise color_analysis_service.ColorAnalysisPersistenceError("synthetic persistence error")
+
+    monkeypatch.setattr(color_analysis_service, "create_analysis", unavailable)
+    response = client.post(
+        "/api/v1/color-analysis",
+        headers=headers,
+        files={"image": ("portrait.jpg", make_jpeg(), "image/jpeg")},
+        data={"consent": "true"},
+    )
+    assert response.status_code == 500
+
+
+def create_database_profile(db_session) -> Profile:
+    user = User(
+        email=f"{uuid4()}@example.com",
+        password_hash="synthetic-test-hash",
+    )
+    db_session.add(user)
+    db_session.flush()
+    profile = Profile(
+        user_id=user.id,
+        display_name="Persisted Analysis Profile",
+        preferences={},
+    )
+    db_session.add(profile)
+    db_session.flush()
+    return profile
+
+
+def test_color_analysis_service_persists_lists_and_deletes_result(
+    db_session,
+    monkeypatch,
+):
+    profile = create_database_profile(db_session)
+    image_analysis = color_analysis_service.ImageAnalysis(
+        palette=_build_palette("neutral"),
+        undertone_estimate="neutral",
+        contrast_estimate="medium",
+        confidence=0.5,
+    )
+    monkeypatch.setattr(
+        color_analysis_service,
+        "analyze_image",
+        lambda image_bytes: image_analysis,
+    )
+    consented_at = datetime.now(timezone.utc)
+
+    created = color_analysis_service.create_analysis(
+        db_session,
+        profile_id=profile.id,
+        image_bytes=make_jpeg(),
+        consented_at=consented_at,
+    )
+    assert created.profile_id == profile.id
+    assert color_analysis_service.get_latest(db_session, profile_id=profile.id).id == created.id
+    history, total = color_analysis_service.list_history(
+        db_session,
+        profile_id=profile.id,
+        skip=0,
+        limit=10,
+    )
+    assert total == 1
+    assert [item.id for item in history] == [created.id]
+
+    assert (
+        color_analysis_service.delete_analysis(
+            db_session,
+            profile_id=profile.id,
+            analysis_id=uuid4(),
+        )
+        is False
+    )
+    assert (
+        color_analysis_service.delete_analysis(
+            db_session,
+            profile_id=profile.id,
+            analysis_id=created.id,
+        )
+        is True
+    )
+
+
+def test_color_analysis_service_translates_creation_and_delete_failures(
+    db_session,
+    monkeypatch,
+):
+    profile = create_database_profile(db_session)
+    image_analysis = color_analysis_service.ImageAnalysis(
+        palette=_build_palette("neutral"),
+        undertone_estimate="neutral",
+        contrast_estimate="medium",
+        confidence=0.5,
+    )
+    monkeypatch.setattr(
+        color_analysis_service,
+        "analyze_image",
+        lambda image_bytes: image_analysis,
+    )
+
+    def fail_create(*args, **kwargs):
+        raise SQLAlchemyError("synthetic create failure")
+
+    monkeypatch.setattr(color_analysis_repository, "create", fail_create)
+
+    with pytest.raises(ColorAnalysisPersistenceError, match="salvar"):
+        color_analysis_service.create_analysis(
+            db_session,
+            profile_id=profile.id,
+            image_bytes=make_jpeg(),
+            consented_at=datetime.now(timezone.utc),
+        )
+
+    monkeypatch.undo()
+    profile = create_database_profile(db_session)
+    existing = ColorAnalysisResult(
+        profile_id=profile.id,
+        palette=_build_palette("neutral"),
+        undertone_estimate="neutral",
+        contrast_estimate="medium",
+        confidence=0.5,
+        model_version="test-model",
+        consented_at=datetime.now(timezone.utc),
+    )
+    color_analysis_repository.create(db_session, existing)
+    db_session.commit()
+
+    def fail_delete(*args, **kwargs):
+        raise SQLAlchemyError("synthetic delete failure")
+
+    monkeypatch.setattr(color_analysis_repository, "delete", fail_delete)
+
+    with pytest.raises(ColorAnalysisPersistenceError, match="excluir"):
+        color_analysis_service.delete_analysis(
+            db_session,
+            profile_id=profile.id,
+            analysis_id=existing.id,
+        )
